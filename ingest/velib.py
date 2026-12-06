@@ -29,8 +29,9 @@ def connect() -> oracledb.Connection:
     return oracledb.connect(f"{user}/{pwd}@{dsn}")
 
 
-def store(items: list[dict], run_id: str) -> int:
+def store(items: list[dict], run_id: str) -> tuple[int, int]:
     """Insère une ligne par objet. Ne connaît pas l'API."""
+    inserees, doublons = 0, 0
     conn = connect()
     try:
         cur = conn.cursor()
@@ -38,19 +39,26 @@ def store(items: list[dict], run_id: str) -> int:
             external_id = str(item[ID_FIELD])
             raw = json.dumps(item, sort_keys=True)
             payload_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-            cur.execute(
-                """INSERT INTO velib_raw
-                   (source, endpoint, external_id, run_id, payload, payload_hash)
-                   VALUES (:1, :2, :3, :4, :5, :6)""",
-                [SOURCE, URL, external_id, run_id, raw, payload_hash],
-            )
+            try:
+                cur.execute(
+                    """INSERT INTO velib_raw
+                       (source, endpoint, external_id, run_id, payload, payload_hash)
+                       VALUES (:1, :2, :3, :4, :5, :6)""",
+                    [SOURCE, URL, external_id, run_id, raw, payload_hash],
+                )
+                inserees += 1
+            except oracledb.IntegrityError as e:
+                if "ORA-00001" in str(e):
+                    doublons += 1
+                else:
+                    raise
         conn.commit()  # un seul commit : tout ou rien
     finally:
         conn.close()
-    return len(items)
+    return inserees, doublons
 
 
 if __name__ == "__main__":
     run_id = uuid.uuid4().hex[:12]
-    n = store(fetch(), run_id)
-    print(f"run {run_id} : {n} insérées")
+    inserees, doublons = store(fetch(), run_id)
+    print(f"run {run_id} : {inserees} insérées, {doublons} doublons")
